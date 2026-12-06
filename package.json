@@ -1,0 +1,16 @@
+{
+  "name": "turtleworld",
+  "version": "1.0.0",
+  "description": "Life management app for a household budget, calendar, meals, exercise, and notes.",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.5"
+  },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning src/server.mjs",
+    "dev": "node --disable-warning=ExperimentalWarning src/server.mjs",
+    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.mjs"
+  }
+}
