@@ -76,7 +76,7 @@ async function api(path, options = {}) {
     ...options,
   });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.message || "The demo could not finish that request.");
+  if (!response.ok) throw new Error(data.message || "Could not finish that request.");
   return data;
 }
 
@@ -97,23 +97,32 @@ function render() {
 }
 
 function gate() {
+  const name = el("input", { maxlength: "60", required: true, autocomplete: "name" });
+  const household = el("input", { maxlength: "80", required: true });
+  const saved = state.people.map((person) => el("button", {
+    class: "person",
+    type: "button",
+    onClick: () => choose(person.id),
+  }, [
+    el("span", { class: "swatch", style: `background:${person.hue}` }),
+    el("strong", {}, person.name),
+  ]));
   return el("main", { class: "gate" }, [
     el("section", { class: "gate-card" }, [
       brand(),
-      el("h1", {}, "A life management demo"),
-      el("p", { class: "lede" }, "Budget, calendar, meals, exercise, and notes for a fictional household."),
-      el("p", { class: "banner" }, "Avery Chen and Riley Okonkwo are sample housemates at Maple Court. Nothing here is a real household."),
-      el("div", { class: "people" }, state.people.map((person) => el("button", {
-        class: "person",
-        type: "button",
-        onClick: () => choose(person.id),
-      }, [
-        el("span", { class: "swatch", style: `background:${person.hue}` }),
-        el("span", {}, [
-          el("strong", {}, person.name),
-          el("span", { class: "muted" }, ` ${person.email}`),
-        ]),
-      ]))),
+      el("h1", {}, "Your household"),
+      el("p", { class: "lede" }, "Enter a budget, calendar, meals, exercise, and notes. This app starts empty."),
+      state.people.length ? el("div", {}, [
+        el("p", { class: "banner" }, "Continue as someone already saved on this device."),
+        el("div", { class: "people" }, saved),
+      ]) : el("form", { class: "stack", onSubmit: async (event) => {
+        event.preventDefault();
+        await startHousehold(name.value, household.value);
+      } }, [
+        field("Your name", name),
+        field("Household name", household),
+        el("button", { class: "primary", type: "submit" }, "Start"),
+      ]),
       state.error ? el("p", { class: "error" }, state.error) : null,
     ]),
   ]);
@@ -139,12 +148,13 @@ function shell() {
         "aria-current": state.view === id ? "page" : null,
         onClick: () => { state.view = id; state.error = ""; load(); },
       }, label))),
+      memberForm(),
     ]),
     el("main", { class: "main" }, [
       el("header", { class: "top" }, [
         el("div", {}, [
           el("h1", {}, VIEWS.find(([id]) => id === state.view)[1]),
-          el("p", { class: "lede" }, "Sample data only. Switch people to see what is shared and what stays personal."),
+          el("p", { class: "lede" }, "The budget, calendar, and meals are shared. Exercise and private notes stay with you."),
         ]),
         el("div", { class: "switch" }, state.people.map((person) => el("button", {
           type: "button",
@@ -342,7 +352,7 @@ function exercise() {
 
 function notes() {
   const title = el("input", { maxlength: "80", required: true, placeholder: "Title" });
-  const body = el("textarea", { maxlength: "4000", placeholder: "Write a sample note" });
+  const body = el("textarea", { maxlength: "4000", placeholder: "Write a note" });
   const visibility = el("select", {}, [
     el("option", { value: "household" }, "Household"),
     el("option", { value: "private" }, "Private"),
@@ -392,8 +402,38 @@ async function save(path, payload, method = "POST") {
 }
 
 async function remove(path) {
-  if (!window.confirm("Remove this sample record?")) return;
+  if (!window.confirm("Remove this record?")) return;
   await save(path, null, "DELETE");
+}
+
+function memberForm() {
+  const name = el("input", { maxlength: "60", placeholder: "Name" });
+  return el("form", { class: "add-person", onSubmit: async (event) => {
+    event.preventDefault();
+    try {
+      await api("/api/people", { method: "POST", body: JSON.stringify({ name: name.value }) });
+      state.error = "";
+      await boot();
+    } catch (error) {
+      state.error = error.message;
+      render();
+    }
+  } }, [
+    el("p", { class: "muted" }, "Add a person to this household"),
+    name,
+    el("button", { class: "ghost", type: "submit" }, "Add person"),
+  ]);
+}
+
+async function startHousehold(name, householdName) {
+  try {
+    await api("/api/household", { method: "POST", body: JSON.stringify({ name, householdName }) });
+    state.error = "";
+    await boot();
+  } catch (error) {
+    state.error = error.message;
+    render();
+  }
 }
 
 async function choose(personId) {

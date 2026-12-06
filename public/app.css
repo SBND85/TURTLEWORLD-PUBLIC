@@ -29,7 +29,9 @@ button { cursor: pointer; }
 .mark { width: 42px; height: 42px; }
 h1, h2, h3 { font-family: Palatino, "Iowan Old Style", serif; font-weight: 600; margin: 0; }
 .lede, .muted { color: var(--muted); }
-.people { display: grid; gap: 12px; margin-top: 22px; }
+.people, .stack, .add-person { display: grid; gap: 12px; }
+.people, .stack { margin-top: 22px; }
+.add-person { margin-top: 18px; }
 .person, .nav button, .primary, .ghost, .danger {
   border-radius: 12px;
   border: 1px solid var(--line);
