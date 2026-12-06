@@ -78,11 +78,13 @@ async function readJson(req) {
   }
 }
 
+const HUES = ["#1f6b45", "#b8613a", "#2f5d8a", "#6b4c7a", "#8a6a2f", "#3d6b62"];
+
 function personFrom(db, req) {
   const token = readCookie(req, "tw_session");
   if (!token) return null;
   const row = db.prepare(`
-    SELECT p.id, p.name, p.email, p.hue, h.id AS household_id, h.name AS household_name
+    SELECT p.id, p.name, p.hue, h.id AS household_id, h.name AS household_name
     FROM sessions s
     JOIN people p ON p.id = s.person_id
     JOIN memberships m ON m.person_id = p.id
@@ -93,7 +95,6 @@ function personFrom(db, req) {
   return {
     id: asNumber(row.id),
     name: row.name,
-    email: row.email,
     hue: row.hue,
     householdId: asNumber(row.household_id),
     householdName: row.household_name,
@@ -102,17 +103,40 @@ function personFrom(db, req) {
 
 function requirePerson(db, req) {
   const person = personFrom(db, req);
-  if (!person) throw new HttpError(401, "unauthenticated", "Choose a sample person first.");
+  if (!person) throw new HttpError(401, "unauthenticated", "Enter your name to open your records.");
   return person;
 }
 
-function people(db) {
-  return db.prepare("SELECT id, name, email, hue FROM people ORDER BY id").all().map((row) => ({
-    id: asNumber(row.id),
-    name: row.name,
-    email: row.email,
-    hue: row.hue,
-  }));
+function listPeople(db, householdId) {
+  const rows = householdId == null
+    ? db.prepare("SELECT id, name, hue FROM people ORDER BY id").all()
+    : db.prepare(`
+        SELECT p.id, p.name, p.hue
+        FROM people p JOIN memberships m ON m.person_id = p.id
+        WHERE m.household_id = ?
+        ORDER BY p.id
+      `).all(householdId);
+  return rows.map((row) => ({ id: asNumber(row.id), name: row.name, hue: row.hue }));
+}
+
+function nextHue(db) {
+  const count = Number(db.prepare("SELECT COUNT(*) AS count FROM people").get().count);
+  return HUES[count % HUES.length];
+}
+
+function createPerson(db, name, householdId) {
+  const result = db.prepare("INSERT INTO people (name, hue) VALUES (?, ?)").run(name, nextHue(db));
+  const id = asNumber(result.lastInsertRowid);
+  db.prepare("INSERT INTO memberships (household_id, person_id) VALUES (?, ?)").run(householdId, id);
+  return id;
+}
+
+function issueSession(db, personId) {
+  const token = randomBytes(32).toString("hex");
+  db.prepare("INSERT INTO sessions (token, person_id, created_at) VALUES (?, ?, ?)").run(
+    token, personId, new Date().toISOString(),
+  );
+  return sessionCookie(token);
 }
 
 function sessionCookie(token) {
@@ -125,25 +149,41 @@ function clearCookie() {
 
 function publicPerson(person) {
   return {
-    person: { id: person.id, name: person.name, email: person.email, hue: person.hue },
+    person: { id: person.id, name: person.name, hue: person.hue },
     household: { id: person.householdId, name: person.householdName },
   };
 }
 
 async function handleApi(req, res, db, pathname) {
   if (req.method === "GET" && pathname === "/api/people") {
-    return send(res, 200, { people: people(db) });
+    return send(res, 200, { people: listPeople(db) });
+  }
+  if (req.method === "POST" && pathname === "/api/household") {
+    const body = await readJson(req);
+    if (Number(db.prepare("SELECT COUNT(*) AS count FROM households").get().count) > 0) {
+      throw new HttpError(409, "exists", "This device already has a household. Continue as someone in it.");
+    }
+    const name = cleanText(body.name, 60);
+    const householdName = cleanText(body.householdName, 80);
+    if (!name || !householdName) throw new HttpError(400, "invalid", "Enter your name and a household name.");
+    db.exec("BEGIN");
+    let personId;
+    try {
+      const household = db.prepare("INSERT INTO households (name) VALUES (?)").run(householdName);
+      personId = createPerson(db, name, asNumber(household.lastInsertRowid));
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+    return send(res, 201, { ok: true }, { "set-cookie": issueSession(db, personId) });
   }
   if (req.method === "POST" && pathname === "/api/session") {
     const body = await readJson(req);
     const personId = asNumber(body.personId);
-    const known = people(db).some((person) => person.id === personId);
-    if (!known) throw new HttpError(400, "invalid", "Choose one of the sample people.");
-    const token = randomBytes(32).toString("hex");
-    db.prepare("INSERT INTO sessions (token, person_id, created_at) VALUES (?, ?, ?)").run(
-      token, personId, new Date().toISOString(),
-    );
-    return send(res, 200, { ok: true }, { "set-cookie": sessionCookie(token) });
+    const known = listPeople(db).some((person) => person.id === personId);
+    if (!known) throw new HttpError(400, "invalid", "That person is not saved on this device.");
+    return send(res, 200, { ok: true }, { "set-cookie": issueSession(db, personId) });
   }
   if (req.method === "POST" && pathname === "/api/logout") {
     const token = readCookie(req, "tw_session");
@@ -151,10 +191,17 @@ async function handleApi(req, res, db, pathname) {
     return send(res, 200, { ok: true }, { "set-cookie": clearCookie() });
   }
   if (req.method === "GET" && pathname === "/api/me") {
-    return send(res, 200, { ...publicPerson(requirePerson(db, req)), people: people(db) });
+    const person = requirePerson(db, req);
+    return send(res, 200, { ...publicPerson(person), people: listPeople(db, person.householdId) });
   }
 
   const person = requirePerson(db, req);
+  if (req.method === "POST" && pathname === "/api/people") {
+    const body = await readJson(req);
+    const name = cleanText(body.name, 60);
+    if (!name) throw new HttpError(400, "invalid", "Enter a name.");
+    return send(res, 201, { id: createPerson(db, name, person.householdId) });
+  }
   const budgetMatch = pathname.match(/^\/api\/budget(?:\/(\d+))?$/);
   if (budgetMatch) return budgetRoutes(req, res, db, person, budgetMatch[1]);
   const eventMatch = pathname.match(/^\/api\/events(?:\/(\d+))?$/);
@@ -165,7 +212,7 @@ async function handleApi(req, res, db, pathname) {
   if (workoutMatch) return workoutRoutes(req, res, db, person, workoutMatch[1]);
   const noteMatch = pathname.match(/^\/api\/notes(?:\/(\d+))?$/);
   if (noteMatch) return noteRoutes(req, res, db, person, noteMatch[1]);
-  throw new HttpError(404, "not_found", "That page is not in this demo.");
+  throw new HttpError(404, "not_found", "That request is not available.");
 }
 
 function monthQuery(url) {
@@ -408,7 +455,7 @@ async function handle(req, res, db) {
   } catch (error) {
     if (error instanceof HttpError) return send(res, error.status, { error: error.code, message: error.message });
     console.error(error);
-    return send(res, 500, { error: "internal", message: "The demo could not finish that request." });
+    return send(res, 500, { error: "internal", message: "Could not finish that request." });
   }
 }
 
